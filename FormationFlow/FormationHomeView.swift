@@ -444,6 +444,7 @@ struct RoutineWorkspaceView: View {
                 )
                 Spacer()
             } else {
+                StuntScopePromoBanner()
                 if store.routine.formations.isEmpty {
                     emptyFormationListView
                 } else {
@@ -533,6 +534,7 @@ struct RoutineWorkspaceView: View {
 
     private var compactFormationList: some View {
         VStack(spacing: 0) {
+            StuntScopePromoBanner()
             if store.routine.formations.isEmpty {
                 emptyFormationListView
             } else {
@@ -703,6 +705,9 @@ struct RoutineWorkspaceView: View {
             editor
                 .navigationTitle(formation.name)
                 .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .top) {
+                    if isIPadPortrait { StuntScopePromoBanner() }
+                }
                 .safeAreaInset(edge: .bottom) {
                     if isIPadPortrait, let previewTransitionPair, let player = previewSession.player {
                         VStack(spacing: 10) {

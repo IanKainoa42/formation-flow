@@ -287,7 +287,7 @@ struct CoachingApp: Identifiable {
     static let others: [CoachingApp] = [
         CoachingApp(id: "6823235453", name: "StuntScope",
                     tagline: "Record a stunt or tumbling pass. The replay opens the moment you stop.",
-                    iconAsset: "CoachingAppStuntScope", price: "Free"),
+                    iconAsset: "CoachingAppStuntScope", price: "Free right now"),
         CoachingApp(id: "6777192892", name: "HitRate: Skill Tracker",
                     tagline: "Count every hit, bobble and fall. Hit % per skill, per group, over the season. Apple Watch included.",
                     iconAsset: "CoachingAppHitRate", price: "$2.99"),
@@ -301,6 +301,67 @@ struct CoachingApp: Identifiable {
                     tagline: "Draw on any video with Apple Pencil. Mark up stunts and tumbling frame by frame.",
                     iconAsset: "CoachingAppVidENote", price: "$4.99")
     ]
+}
+
+/// Pinned on the routine list until dismissed, so people who already have
+/// FormationFlow see it without opening More Coaching Tools. StuntScope 1.0 is
+/// free on the App Store for a limited time; a subscription is planned later.
+struct StuntScopePromoBanner: View {
+    @AppStorage("dismissedStuntScopeFreePromo") private var dismissed = false
+    @Environment(\.openURL) private var openURL
+
+    private static let storeURL = URL(string: "https://apps.apple.com/app/id6823235453")!
+
+    var body: some View {
+        if !dismissed {
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    openURL(Self.storeURL)
+                } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image("CoachingAppStuntScope")
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("StuntScope")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Free right now")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.coral)
+                            Text("Record a stunt or tumbling pass. The replay opens the moment you stop.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("StuntScope, free right now. Opens the App Store.")
+
+                Button {
+                    dismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss StuntScope announcement")
+            }
+            .padding(12)
+            .background(Color.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.coral.opacity(0.35), lineWidth: 1)
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
 }
 
 /// Sheet listing the rest of the coaching toolkit. Every row opens the App Store.
