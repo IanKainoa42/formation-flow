@@ -18,6 +18,7 @@ struct RoutineWorkspaceView: View {
     // selection binding upon entering edit mode (sidebar EditButton).
     @State private var displayedFormationID: UUID?
     @State private var compactNavigationPath: [UUID] = []
+    @State private var didAutoOpenStarterFormation = false
     @State private var splitViewVisibility: NavigationSplitViewVisibility = .all
     @State private var previewReferenceMode: PreviewReferenceMode = .intoSelected
     @State private var showingCompactFormationPicker = false
@@ -410,6 +411,7 @@ struct RoutineWorkspaceView: View {
         // iPhone keeps portrait and both landscapes. iPad is never constrained.
         .onAppear {
             if isPhoneLayout { OrientationLock.set(.allButUpsideDown) }
+            openEmptyStarterFormationIfNeeded()
         }
     }
 
@@ -518,7 +520,7 @@ struct RoutineWorkspaceView: View {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     EditButton()
                     Button(action: addFormation) {
-                        LockBadgedToolbarIcon(icon: "plus")
+                        LockBadgedToolbarIcon(icon: "plus", locked: !canAddFormation)
                     }
                     .accessibilityLabel(canAddFormation ? "Add formation" : "Upgrade to Pro to add formation")
                 }
@@ -606,7 +608,7 @@ struct RoutineWorkspaceView: View {
                 Button {
                     attemptRoutinePlayback()
                 } label: {
-                    LockBadgedToolbarIcon(icon: "play.circle")
+                    LockBadgedToolbarIcon(icon: "play.circle", locked: !entitlementManager.isPro)
                 }
                 .disabled(store.routine.formations.count < 2)
                 .accessibilityLabel(entitlementManager.isPro ? "Play routine" : "Upgrade to Pro to play routine")
@@ -614,7 +616,7 @@ struct RoutineWorkspaceView: View {
 
                 EditButton()
                 Button(action: addFormation) {
-                    LockBadgedToolbarIcon(icon: "plus")
+                    LockBadgedToolbarIcon(icon: "plus", locked: !canAddFormation)
                 }
                 .accessibilityLabel(canAddFormation ? "Add formation" : "Upgrade to Pro to add formation")
             }
@@ -796,7 +798,7 @@ struct RoutineWorkspaceView: View {
                         addFormation()
                         showingCompactFormationPicker = false
                     }) {
-                        LockBadgedToolbarIcon(icon: "plus")
+                        LockBadgedToolbarIcon(icon: "plus", locked: !canAddFormation)
                     }
                     .accessibilityLabel(canAddFormation ? "Add formation" : "Upgrade to Pro to add formation")
 
@@ -810,6 +812,14 @@ struct RoutineWorkspaceView: View {
         .presentationDragIndicator(.visible)
     }
 
+    private func formationRowSubtitle(placementCount: Int) -> String {
+        switch placementCount {
+        case 0: return "No athletes yet · Tap to start"
+        case 1: return "1 athlete"
+        default: return "\(placementCount) athletes"
+        }
+    }
+
     @ViewBuilder
     private func formationRow(for formation: Formation, showsDisclosure: Bool = false) -> some View {
         let index = store.formationIndex(id: formation.id) ?? 0
@@ -820,7 +830,7 @@ struct RoutineWorkspaceView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(formation.name)
                     .font(.body.weight(.medium))
-                Text("\(formation.placements.count) athletes")
+                Text(formationRowSubtitle(placementCount: formation.placements.count))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1222,6 +1232,21 @@ struct RoutineWorkspaceView: View {
         formationNameDraft = ""
     }
 
+    /// First run on iPhone: a single empty formation means a brand-new user, so land
+    /// them in its editor (Add Athlete / template empty state) instead of the list.
+    /// Fires once per appearance of the workspace — popping back to the list does
+    /// not re-trigger it because compactWorkspace's onAppear doesn't re-run.
+    private func openEmptyStarterFormationIfNeeded() {
+        guard isCompactLayout, !didAutoOpenStarterFormation else { return }
+        didAutoOpenStarterFormation = true
+        let formations = store.routine.formations
+        guard formations.count == 1,
+              let only = formations.first,
+              only.placements.isEmpty,
+              compactNavigationPath.isEmpty else { return }
+        showFormation(only.id)
+    }
+
     private func showFormation(_ formationID: UUID, pushOnCompact: Bool = true) {
         selectedFormationID = formationID
 
@@ -1328,13 +1353,13 @@ struct RoutineWorkspaceView: View {
 // MARK: - Lock Badge
 
 private struct LockBadgedToolbarIcon: View {
-    @EnvironmentObject private var entitlementManager: EntitlementManager
     let icon: String
+    let locked: Bool
 
     var body: some View {
         Image(systemName: icon)
             .overlay(alignment: .bottomTrailing) {
-                if !entitlementManager.isPro {
+                if locked {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.white)

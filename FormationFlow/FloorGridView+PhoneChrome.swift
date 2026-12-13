@@ -444,13 +444,13 @@ extension FloorGridView {
                         .font(.caption.weight(.semibold))
                         .lineLimit(2)
                 }
-                Button(action: addAthlete) {
-                    Label("Add", systemImage: "plus.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
+            Button(action: addAthlete) {
+                Label("Add", systemImage: "plus.circle.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
             Spacer(minLength: 0)
         }
         .padding(12)
