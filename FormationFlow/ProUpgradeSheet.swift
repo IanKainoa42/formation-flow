@@ -1,6 +1,7 @@
 import OSLog
 import StoreKit
 import SwiftUI
+import UIKit
 
 struct ProUpgradeSheet: View {
     @EnvironmentObject private var entitlementManager: EntitlementManager
@@ -288,7 +289,7 @@ struct CoachingApp: Identifiable {
     static let others: [CoachingApp] = [
         CoachingApp(id: "6823235453", name: "StuntScope",
                     tagline: "Record a stunt or tumbling pass. The replay opens the moment you stop.",
-                    iconAsset: "CoachingAppStuntScope", price: StuntScopeFreePromo.isActive ? "Free right now" : "Free"),
+                    iconAsset: "CoachingAppStuntScope", price: ""),
         CoachingApp(id: "6777192892", name: "HitRate: Skill Tracker",
                     tagline: "Count every hit, bobble and fall. Hit % per skill, per group, over the season. Apple Watch included.",
                     iconAsset: "CoachingAppHitRate", price: "$2.99"),
@@ -304,29 +305,108 @@ struct CoachingApp: Identifiable {
     ]
 }
 
-/// The StuntScope "free right now" promo. Its last day is 31 December 2026 on the device's clock;
-/// from 1 January 2027 the announcement stops showing by itself, so a build that is never updated
-/// does not keep saying it after the subscription starts.
-enum StuntScopeFreePromo {
-    static let end = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: .current,
-                                    year: 2027, month: 1, day: 1).date ?? .distantPast
-    static var isActive: Bool { Date() < end }
+// MARK: - In-app App Store sheet
+
+/// Presents `SKStoreProductViewController` from the topmost UIKit host so it works inside SwiftUI sheets.
+@MainActor
+enum AppStoreProductPresenter {
+    private static var activeSession: StoreProductPresentationSession?
+
+    static func present(appStoreID: String, fallbackURL: URL, openURL: OpenURLAction) {
+        #if targetEnvironment(macCatalyst)
+        _ = openURL(fallbackURL)
+        #else
+        guard let host = topViewControllerForPresentation() else {
+            _ = openURL(fallbackURL)
+            return
+        }
+        let session = StoreProductPresentationSession(
+            appStoreID: appStoreID,
+            fallbackURL: fallbackURL,
+            openURL: openURL
+        )
+        activeSession = session
+        session.present(from: host) {
+            activeSession = nil
+        }
+        #endif
+    }
+
+    private static func topViewControllerForPresentation() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? scenes.flatMap(\.windows).first
+        guard var top = window?.rootViewController else { return nil }
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+}
+
+@MainActor
+private final class StoreProductPresentationSession: NSObject, SKStoreProductViewControllerDelegate {
+    private let appStoreID: String
+    private let fallbackURL: URL
+    private let openURL: OpenURLAction
+    private var onFinish: (() -> Void)?
+
+    init(appStoreID: String, fallbackURL: URL, openURL: OpenURLAction) {
+        self.appStoreID = appStoreID
+        self.fallbackURL = fallbackURL
+        self.openURL = openURL
+    }
+
+    func present(from host: UIViewController, onFinish: @escaping () -> Void) {
+        self.onFinish = onFinish
+        let storeVC = SKStoreProductViewController()
+        storeVC.delegate = self
+        host.present(storeVC, animated: true)
+        let parameters = [SKStoreProductParameterITunesItemIdentifier: appStoreID]
+        storeVC.loadProduct(withParameters: parameters) { [weak self] loaded, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !loaded {
+                    storeVC.dismiss(animated: true) {
+                        _ = self.openURL(self.fallbackURL)
+                        self.finish()
+                    }
+                }
+            }
+        }
+    }
+
+    func productViewControllerDidFinish(_ viewController: SKStoreProductViewController) {
+        viewController.dismiss(animated: true) { [weak self] in
+            self?.finish()
+        }
+    }
+
+    private func finish() {
+        onFinish?()
+        onFinish = nil
+    }
 }
 
 /// Pinned on the routine list until dismissed, so people who already have
-/// FormationFlow see it without opening More Coaching Tools. StuntScope 1.0 is
-/// free on the App Store for a limited time; a subscription is planned later.
+/// FormationFlow see StuntScope without opening More Coaching Tools.
 struct StuntScopePromoBanner: View {
     @AppStorage("dismissedStuntScopeFreePromo") private var dismissed = false
     @Environment(\.openURL) private var openURL
 
+    private static let appStoreID = "6823235453"
     private static let storeURL = URL(string: "https://apps.apple.com/app/id6823235453")!
 
     var body: some View {
-        if !dismissed && StuntScopeFreePromo.isActive {
+        if !dismissed {
             HStack(alignment: .center, spacing: 8) {
                 Button {
-                    openURL(Self.storeURL)
+                    AppStoreProductPresenter.present(
+                        appStoreID: Self.appStoreID,
+                        fallbackURL: Self.storeURL,
+                        openURL: openURL
+                    )
                 } label: {
                     HStack(alignment: .center, spacing: 12) {
                         Image("CoachingAppStuntScope")
@@ -337,10 +417,10 @@ struct StuntScopePromoBanner: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("StuntScope")
                                 .font(.subheadline.weight(.semibold))
-                            Text("Free right now")
+                            Text("Instant stunt & tumbling replay")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(Color.coral)
-                            Text("Record a stunt or tumbling pass. The replay opens the moment you stop.")
+                            Text("Record a pass. The replay opens the moment you stop.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -349,7 +429,7 @@ struct StuntScopePromoBanner: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("StuntScope, free right now. Opens the App Store.")
+                .accessibilityLabel("StuntScope, instant stunt and tumbling replay. Opens the App Store.")
 
                 Button {
                     dismissed = true
@@ -385,7 +465,11 @@ struct MoreCoachingAppsView: View {
                 Section {
                     ForEach(CoachingApp.others) { app in
                         Button {
-                            openURL(app.storeURL)
+                            AppStoreProductPresenter.present(
+                                appStoreID: app.id,
+                                fallbackURL: app.storeURL,
+                                openURL: openURL
+                            )
                         } label: {
                             HStack(alignment: .top, spacing: 14) {
                                 Image(app.iconAsset)
@@ -397,7 +481,11 @@ struct MoreCoachingAppsView: View {
                                     HStack {
                                         Text(app.name).font(.headline)
                                         Spacer()
-                                        Text(app.price).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                        if !app.price.isEmpty {
+                                            Text(app.price)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                     Text(app.tagline).font(.subheadline).foregroundStyle(.secondary)
                                 }
@@ -406,7 +494,9 @@ struct MoreCoachingAppsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(app.name), \(app.price). Opens the App Store.")
+                        .accessibilityLabel(app.price.isEmpty
+                            ? "\(app.name). Opens the App Store."
+                            : "\(app.name), \(app.price). Opens the App Store.")
                     }
                 } header: {
                     Text("From the same coach")
