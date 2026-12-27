@@ -1,1 +1,1 @@
-Plan formations between practices. Drag athletes on a court grid, animate transitions, share with assistants. Built by a cheer coach. Free & offline.
+Plan formations between practices. Drag athletes on a court grid, animate transitions, spot collisions early. Built by a cheer coach. Free to start & offline.

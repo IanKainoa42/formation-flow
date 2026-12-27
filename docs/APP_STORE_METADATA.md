@@ -52,7 +52,7 @@ BUILD FULL ROUTINES
 Create multiple formations within a single routine. Reorder formations, duplicate them, and preview the entire sequence.
 
 FREE TO START
-Create up to 2 formations with Base athletes — no purchase required. FormationFlow Pro is a one-time purchase (no subscription) that unlocks unlimited formations, all athlete roles, full routine playback and PDF playbook export.
+Create up to 2 formations with up to 12 Base athletes — no purchase required. FormationFlow Pro is a one-time purchase (no subscription) that unlocks unlimited formations and athletes, all athlete roles, stunt groups, footstep plans, full routine playback, preview sharing and PDF playbook export.
 
 WORKS OFFLINE
 No account required. No internet needed. Your data stays on your device — always private, always available.

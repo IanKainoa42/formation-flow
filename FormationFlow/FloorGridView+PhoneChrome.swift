@@ -17,7 +17,8 @@ extension FloorGridView {
 
         if canShareTransition {
             Button(action: shareTransitionPreview) {
-                Label("Share Preview", systemImage: "square.and.arrow.up")
+                Label(entitlementManager.isPro ? "Share Preview" : "Share Preview (Pro)",
+                      systemImage: entitlementManager.isPro ? "square.and.arrow.up" : "lock.fill")
             }
         }
 
@@ -84,10 +85,10 @@ extension FloorGridView {
         }
 
         Button(action: undoLastMove) {
-            Label("Undo Move", systemImage: "arrow.uturn.backward")
+            Label("Undo", systemImage: "arrow.uturn.backward")
         }
-        .disabled(undoStack.isEmpty)
-        .help(undoStack.isEmpty ? "Nothing to undo" : "Undo the last move")
+        .disabled(!store.canUndo)
+        .help(store.canUndo ? "Undo the last change" : "Nothing to undo")
 
         Divider()
 
@@ -96,7 +97,7 @@ extension FloorGridView {
         }
 
         Button(role: .destructive, action: { onResetRoutine?() }) {
-            Label("Reset Routine", systemImage: "arrow.counterclockwise")
+            Label("Clear Routine", systemImage: "eraser")
         }
     }
 
@@ -516,10 +517,10 @@ extension FloorGridView {
             }
 
             Button(action: undoLastMove) {
-                Label("Undo Move", systemImage: "arrow.uturn.backward")
+                Label("Undo", systemImage: "arrow.uturn.backward")
             }
-            .disabled(undoStack.isEmpty)
-            .help(undoStack.isEmpty ? "Nothing to undo" : "Undo the last move")
+            .disabled(!store.canUndo)
+            .help(store.canUndo ? "Undo the last change" : "Nothing to undo")
         } label: {
             Image(systemName: "ellipsis.circle.fill")
                 .frame(minWidth: 44, minHeight: 44)
@@ -668,7 +669,7 @@ extension FloorGridView {
                     .disabled(!isExplicitPathDrawMode && !canBeginExplicitPathDraw)
                     .frame(minHeight: 44)
 
-                    Button(selectionIsTransitionGroup ? "Ungroup" : (isPhoneLayout ? "Group" : "Create Stunt Group")) {
+                    Button(selectionIsTransitionGroup ? "Ungroup" : (isPhoneLayout ? "Group" : "Create Stunt Group") + (entitlementManager.isPro ? "" : " (Pro)")) {
                         if selectionIsTransitionGroup {
                             ungroupSelectedTransitionGroup()
                         } else {

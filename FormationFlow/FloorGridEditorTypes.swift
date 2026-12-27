@@ -187,19 +187,12 @@ enum FootstepPlanner {
     }
 }
 
-struct FormationMoveUndoSnapshot: Equatable {
-    let formationID: UUID
-    let positions: [UUID: CGPoint]
-}
-
-struct PathEditUndoSnapshot {
+struct PathEditUndoSnapshot: Equatable {
+    let id = UUID()
     let startFormationID: UUID
     let endFormationID: UUID
     let affectedAthleteIDs: Set<UUID>
     let selectedAthleteIDs: Set<UUID>
-    let transitions: [UUID: AthleteTransition]
-    let startPositions: [UUID: CGPoint]
-    let endPositions: [UUID: CGPoint]
     let message: String
 }
 

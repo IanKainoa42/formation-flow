@@ -218,6 +218,7 @@ struct RoutineWorkspaceView: View {
                 }
             }
             .presentationDetents([.medium, .large])
+            .modifier(workspacePrompts(insideSheet: true))
         }
     }
 
@@ -286,33 +287,11 @@ struct RoutineWorkspaceView: View {
             isSwapMode = false
             refreshPreviewSession()
         }
-        .alert("Rename Formation", isPresented: showingRenamePrompt) {
-            TextField("Formation name", text: $formationNameDraft)
-
-            Button("Save") {
-                commitFormationRename()
-            }
-            .disabled(formationNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("Cancel", role: .cancel) {}
+        .modifier(workspacePrompts(insideSheet: false))
+        .alert("Saved File Couldn’t Be Opened", isPresented: $store.didSetAsideUnreadableFile) {
+            Button("OK", role: .cancel) {}
         } message: {
-            Text("Use the routine list or toolbar menu to rename formations without covering the floor.")
-        }
-        .alert("Rename Routine", isPresented: $showingRoutineRenamePrompt) {
-            TextField("Routine name", text: $routineNameDraft)
-
-            Button("Save") {
-                commitRoutineRename()
-            }
-            .disabled(routineNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Enter a new name for this routine.")
-        }
-        .sheet(isPresented: $showingUpgradeSheet) {
-            ProUpgradeSheet()
-                .environmentObject(entitlementManager)
+            Text("Your saved routines file is damaged. FormationFlow kept a copy on this device and opened the most recent version it could read.")
         }
         .fullScreenCover(isPresented: $showingRoutinePlayback) {
             RoutinePlaybackView(store: store)
@@ -321,6 +300,8 @@ struct RoutineWorkspaceView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background || newPhase == .inactive {
                 store.saveNow()
+            } else if newPhase == .active, store.isSavingSuspended {
+                store.load()
             }
         }
     }
@@ -341,6 +322,7 @@ struct RoutineWorkspaceView: View {
                 isLastFormation: isLastFormation,
                 hideFormationContextBadge: true,
                 onDuplicateAsNext: duplicateSelectedFormation,
+                onUndo: performUndo,
                 player: previewSession.player,
                 startFormationID: previewTransitionPair?.start.id,
                 endFormationID: previewTransitionPair?.end.id,
@@ -429,6 +411,7 @@ struct RoutineWorkspaceView: View {
                     player: player,
                     startFormationID: previewTransitionPair?.start.id,
                     endFormationID: previewTransitionPair?.end.id,
+                    isPro: entitlementManager.isPro,
                     onUpgrade: { showingUpgradeSheet = true },
                     onRefreshTransition: { refreshPreviewSession() },
                     onSwap: { isSwapMode.toggle() },
@@ -442,6 +425,7 @@ struct RoutineWorkspaceView: View {
                     formationID: selectedFormationID,
                     selectedAthleteIDs: $selectedAthleteIDs,
                     onDeleteAthlete: { triggerDeleteAthlete = true },
+                    isPro: entitlementManager.isPro,
                     onUpgrade: { showingUpgradeSheet = true }
                 )
                 Spacer()
@@ -604,6 +588,7 @@ struct RoutineWorkspaceView: View {
                 .accessibilityLabel("Replay tutorial")
                 .help("Replay tutorial")
             }
+            ToolbarItem(placement: .navigationBarLeading) { undoToolbarButton }
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
                     attemptRoutinePlayback()
@@ -662,6 +647,7 @@ struct RoutineWorkspaceView: View {
             onRenameFormation: { beginRenaming(formation) },
             onDeleteFormation: { requestFormationDeletion([formationID]) },
             onResetRoutine: { resetRoutine() },
+            onUndo: performUndo,
             onPlayRoutine: attemptRoutinePlayback,
             onEnterFullScreen: compact ? nil : {
                 withAnimation(.easeInOut(duration: 0.25)) {
@@ -792,6 +778,7 @@ struct RoutineWorkspaceView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     EditButton()
                 }
+                ToolbarItem(placement: .navigationBarLeading) { undoToolbarButton }
 
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button(action: {
@@ -810,6 +797,43 @@ struct RoutineWorkspaceView: View {
         }
         .presentationDetents(isPhoneLayout ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
+        .modifier(workspacePrompts(insideSheet: true))
+    }
+
+    // MARK: - Prompts
+
+    /// A view can only present one sheet or alert at a time, so while the athlete
+    /// or formation-picker sheet is up these have to be presented from inside it.
+    private func workspacePrompts(insideSheet: Bool) -> WorkspacePrompts {
+        let sheetIsUp = showingPortraitInspector || showingCompactFormationPicker
+        let isActive = sheetIsUp == insideSheet
+        func gated(_ source: Binding<Bool>) -> Binding<Bool> {
+            Binding(
+                get: { isActive && source.wrappedValue },
+                set: { if !$0 { source.wrappedValue = false } }
+            )
+        }
+        return WorkspacePrompts(
+            showingFormationRename: gated(showingRenamePrompt),
+            formationName: $formationNameDraft,
+            onSaveFormation: commitFormationRename,
+            showingRoutineRename: gated($showingRoutineRenamePrompt),
+            routineName: $routineNameDraft,
+            onSaveRoutine: commitRoutineRename,
+            showingUpgrade: gated($showingUpgradeSheet),
+            entitlementManager: entitlementManager
+        )
+    }
+
+    @ViewBuilder
+    private var undoToolbarButton: some View {
+        if store.canUndo {
+            Button(action: performUndo) {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .accessibilityLabel("Undo")
+            .help("Undo the last change")
+        }
     }
 
     private func formationRowSubtitle(placementCount: Int) -> String {
@@ -947,7 +971,7 @@ struct RoutineWorkspaceView: View {
         Button(role: .destructive) {
             resetRoutine()
         } label: {
-            Label("Reset Routine", systemImage: "arrow.counterclockwise")
+            Label("Clear Routine", systemImage: "eraser")
         }
     }
 
@@ -1201,6 +1225,23 @@ struct RoutineWorkspaceView: View {
         }
     }
 
+    private func performUndo() {
+        guard let changed = store.undo() else { return }
+        selectedAthleteIDs.formIntersection(store.routine.roster.map(\.id))
+
+        // Show the formation the undo touched, unless it's already on screen.
+        if let current = selectedFormationID, store.formationIndex(id: current) != nil,
+           changed.isEmpty || changed.contains(current) {
+            refreshPreviewSession()
+            return
+        }
+        if let target = changed.first(where: { store.formationIndex(id: $0) != nil && !isFormationLocked($0) })
+            ?? store.routine.formations.first?.id {
+            selectFormation(target)
+        }
+        refreshPreviewSession()
+    }
+
     private func resetRoutine() {
         let shouldStayInEditor = isCompactLayout && !compactNavigationPath.isEmpty
         store.resetRoutine()
@@ -1351,6 +1392,40 @@ struct RoutineWorkspaceView: View {
 }
 
 // MARK: - Lock Badge
+
+private struct WorkspacePrompts: ViewModifier {
+    @Binding var showingFormationRename: Bool
+    @Binding var formationName: String
+    let onSaveFormation: () -> Void
+    @Binding var showingRoutineRename: Bool
+    @Binding var routineName: String
+    let onSaveRoutine: () -> Void
+    @Binding var showingUpgrade: Bool
+    let entitlementManager: EntitlementManager
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Rename Formation", isPresented: $showingFormationRename) {
+                TextField("Formation name", text: $formationName)
+                Button("Save", action: onSaveFormation)
+                    .disabled(formationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Enter a new name for this formation.")
+            }
+            .alert("Rename Routine", isPresented: $showingRoutineRename) {
+                TextField("Routine name", text: $routineName)
+                Button("Save", action: onSaveRoutine)
+                    .disabled(routineName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Enter a new name for this routine.")
+            }
+            .sheet(isPresented: $showingUpgrade) {
+                ProUpgradeSheet().environmentObject(entitlementManager)
+            }
+    }
+}
 
 private struct LockBadgedToolbarIcon: View {
     let icon: String

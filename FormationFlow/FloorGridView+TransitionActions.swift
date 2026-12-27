@@ -288,6 +288,10 @@ extension FloorGridView {
               let startFormationID,
               let endFormationID,
               selectedAthleteIDs.count >= 2 else { return }
+        guard entitlementManager.isPro else {
+            showingUpgradeSheet = true
+            return
+        }
         if let group = store.createTransitionStuntGroup(
             from: startFormationID,
             to: endFormationID,

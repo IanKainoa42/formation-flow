@@ -5,17 +5,21 @@ import XCTest
 @MainActor
 final class RoutineStoreTests: XCTestCase {
     var store: RoutineStore!
+    private var directory: URL!
 
     override func setUp() {
         super.setUp()
         // Clear standard UserDefaults to avoid side effects
         UserDefaults.standard.removeObject(forKey: "routine.v1")
-        store = RoutineStore()
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store = RoutineStore(directory: directory)
     }
 
     override func tearDown() {
         UserDefaults.standard.removeObject(forKey: "routine.v1")
         store = nil
+        try? FileManager.default.removeItem(at: directory)
         super.tearDown()
     }
 
@@ -383,5 +387,148 @@ final class RoutineStoreTests: XCTestCase {
             XCTAssertTrue(observedRoles.contains(role), "Expected a post-mutation publish with updated rendered role, observed: \(observedRoles)")
             _ = cancellable
         }
+    }
+
+    // MARK: - Keeping transitions
+
+    private func makePair() -> (athlete: UUID, a: UUID, b: UUID) {
+        let athlete = store.addAthlete()
+        let a = store.routine.formations[0].id
+        let b = store.addFormation(after: a)
+        store.mutateTransitionSpec(from: a, to: b) { $0.duration = 16 }
+        store.mutateAthleteTransition(from: a, to: b, athleteID: athlete) {
+            $0.moveDelayCounts = 3
+            $0.pathWaypoints = [PathWaypoint(position: CGPoint(x: 5, y: 5))]
+        }
+        return (athlete, a, b)
+    }
+
+    func testInsertingFormationKeepsTransitionIntoNext() {
+        let pair = makePair()
+        XCTAssertEqual(store.formationIndex(id: store.addFormation(after: pair.a)), 1)
+        XCTAssertEqual(store.formationIndex(id: store.duplicateFormation(after: pair.a)), 1)
+        XCTAssertEqual(store.routine.formations.last?.id, pair.b)
+        let beforeB = store.routine.formations[2].id
+        let spec = store.transitionSpec(for: beforeB, to: pair.b)
+        XCTAssertEqual(spec.duration, 16)
+        XCTAssertEqual(spec.athleteTransition(for: pair.athlete).pathWaypoints.count, 1)
+        XCTAssertEqual(spec.athleteTransition(for: pair.athlete).moveDelayCounts, 3)
+    }
+
+    func testMovingFormationAwayAndBackKeepsTransition() {
+        let pair = makePair()
+        store.moveFormationLater(id: pair.a)
+        XCTAssertEqual(store.routine.formations.map(\.id), [pair.b, pair.a])
+        store.moveFormationEarlier(id: pair.a)
+        let spec = store.transitionSpec(for: pair.a, to: pair.b)
+        XCTAssertEqual(spec.duration, 16)
+        XCTAssertEqual(spec.athleteTransition(for: pair.athlete).pathWaypoints.count, 1)
+    }
+
+    // MARK: - Undo
+
+    func testUndoRestoresDeletedAthleteEverywhere() {
+        let pair = makePair()
+        store.saveNow()
+        store.deleteAthletes(ids: [pair.athlete])
+        XCTAssertTrue(store.renderedAthletes(for: pair.a).isEmpty)
+
+        XCTAssertNotNil(store.undo())
+        XCTAssertEqual(store.renderedAthletes(for: pair.a).map(\.id), [pair.athlete])
+        XCTAssertEqual(store.renderedAthletes(for: pair.b).map(\.id), [pair.athlete])
+        let spec = store.transitionSpec(for: pair.a, to: pair.b)
+        XCTAssertEqual(spec.athleteTransition(for: pair.athlete).pathWaypoints.count, 1)
+    }
+
+    func testUndoOnlyRevertsTheLatestStep() {
+        let pair = makePair()
+        store.saveNow()
+        store.beginUndoGesture()
+        for x in 1...5 {
+            store.mutateFormation(id: pair.a) { $0.placements[0].position = CGPoint(x: x, y: 1) }
+        }
+        store.saveNow()
+        store.mutateTransitionSpec(from: pair.a, to: pair.b) { $0.duration = 4 }
+
+        XCTAssertNotNil(store.undo())
+        XCTAssertEqual(store.transitionSpec(for: pair.a, to: pair.b).duration, 16)
+        XCTAssertEqual(store.formation(id: pair.a)?.placements[0].position, CGPoint(x: 5, y: 1))
+
+        XCTAssertEqual(store.undo(), [pair.a], "a whole drag is one step")
+        XCTAssertNotEqual(store.formation(id: pair.a)?.placements[0].position.y, 1)
+    }
+
+    func testPausingMidDragDoesNotSplitTheStep() {
+        let pair = makePair()
+        store.saveNow()
+        let original = store.formation(id: pair.a)!.placements[0].position
+        store.beginUndoGesture()
+        store.mutateFormation(id: pair.a) { $0.placements[0].position = CGPoint(x: 1, y: 1) }
+        let paused = expectation(description: "debounced save")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { paused.fulfill() }
+        wait(for: [paused], timeout: 3)
+        store.mutateFormation(id: pair.a) { $0.placements[0].position = CGPoint(x: 2, y: 2) }
+        store.saveNow()
+        store.undo()
+        XCTAssertEqual(store.formation(id: pair.a)?.placements[0].position, original)
+    }
+
+    func testUndoRestoresDeletedRoutine() {
+        let first = store.workspace.activeRoutineID
+        let count = store.workspace.routines.count
+        let second = store.addRoutine()
+        store.saveNow()
+        store.deleteRoutine(id: second)
+        XCTAssertEqual(store.workspace.activeRoutineID, first)
+        store.undo()
+        XCTAssertEqual(store.workspace.routines.count, count + 1)
+        XCTAssertEqual(store.workspace.activeRoutineID, second)
+    }
+
+    func testSwitchingRoutinesIsNotAnUndoStep() {
+        let first = store.workspace.activeRoutineID
+        _ = store.addRoutine()
+        store.saveNow()
+        store.undo()
+        XCTAssertFalse(store.canUndo)
+        store.switchRoutine(id: first)
+        store.saveNow()
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testClearRoutineEmptiesItInPlaceAndCanBeUndone() {
+        let pair = makePair()
+        let id = store.routine.id
+        let count = store.workspace.routines.count
+        store.resetRoutine()
+        XCTAssertEqual(store.workspace.routines.count, count)
+        XCTAssertEqual(store.routine.id, id)
+        XCTAssertTrue(store.routine.roster.isEmpty)
+        XCTAssertEqual(store.routine.formations.count, 1)
+        store.undo()
+        XCTAssertEqual(store.routine.formations.map(\.id), [pair.a, pair.b])
+        XCTAssertEqual(store.renderedAthletes(for: pair.a).count, 1)
+    }
+
+    // MARK: - Spawning and loading
+
+    func testAddingATeamOneByOneNeverStacksAthletes() {
+        for _ in 0..<24 { store.addAthlete() }
+        let positions = store.routine.formations[0].placements.map(\.position)
+        XCTAssertEqual(PathCalculations.collisionSummary(in: store.renderedAthletes(for: store.routine.formations[0])).count, 0)
+        XCTAssertEqual(Set(positions.map { "\($0.x),\($0.y)" }).count, 24)
+    }
+
+    func testDamagedSaveFileIsKeptBeforeStartingOver() throws {
+        let file = directory.appendingPathComponent("workspace.v2.json")
+        store.saveNow()
+        let damaged = Data("not json".utf8)
+        try damaged.write(to: file)
+
+        let reloaded = RoutineStore(directory: directory)
+        XCTAssertTrue(reloaded.didSetAsideUnreadableFile)
+        let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("workspace.v2.unreadable-") }
+        XCTAssertTrue(try backups.contains { try Data(contentsOf: $0) == damaged })
     }
 }

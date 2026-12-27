@@ -8,7 +8,7 @@ struct AthleteInspectorView: View {
     let formationCount: Int
     var formationName: String = "Formation"
     var compactLayout: Bool = false
-    var isPro: Bool = true
+    var isPro: Bool
     var onUpgrade: () -> Void = {}
     var onUpdateLabel: (String) -> Void
     var onUpdateRole: (AthleteRole) -> Void
@@ -250,7 +250,7 @@ struct MultiSelectionInspectorView: View {
     var player: TransitionPlayer? = nil
     var startFormationID: UUID? = nil
     var endFormationID: UUID? = nil
-    var isPro: Bool = true
+    var isPro: Bool
     var canCreateStuntGroup: Bool = true
     var onUpgrade: () -> Void = {}
     var onRefreshTransition: () -> Void = {}
@@ -315,6 +315,8 @@ struct MultiSelectionInspectorView: View {
                     endFormationID: endFormationID,
                     compactLayout: compactLayout,
                     canCreateStuntGroup: canCreateStuntGroup,
+                    isPro: isPro,
+                    onUpgrade: onUpgrade,
                     onRefreshTransition: onRefreshTransition
                 )
 
@@ -356,6 +358,8 @@ private struct TransitionGroupControl: View {
     let endFormationID: UUID
     let compactLayout: Bool
     let canCreateStuntGroup: Bool
+    let isPro: Bool
+    let onUpgrade: () -> Void
     let onRefreshTransition: () -> Void
 
     private var selectedGroup: TransitionStuntGroup? {
@@ -382,6 +386,9 @@ private struct TransitionGroupControl: View {
             Button {
                 if let selectedGroup {
                     store.removeTransitionStuntGroup(id: selectedGroup.id, from: startFormationID, to: endFormationID)
+                } else if !isPro {
+                    onUpgrade()
+                    return
                 } else if canCreateStuntGroup {
                     _ = store.createTransitionStuntGroup(
                         from: startFormationID,
@@ -392,13 +399,13 @@ private struct TransitionGroupControl: View {
                 onRefreshTransition()
             } label: {
                 Label(
-                    selectedGroup == nil ? (overlapsExistingGroup ? "Group as Stunt" : "Create Stunt Group") : "Ungroup Stunt Group",
-                    systemImage: selectedGroup == nil ? "link" : "link.badge.minus"
+                    selectedGroup == nil ? (overlapsExistingGroup ? "Group as Stunt" : "Create Stunt Group") + (isPro ? "" : " (Pro)") : "Ungroup Stunt Group",
+                    systemImage: selectedGroup == nil ? (isPro ? "link" : "lock.fill") : "link.badge.minus"
                 )
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(selectedGroup == nil && !canCreateStuntGroup)
+            .disabled(selectedGroup == nil && isPro && !canCreateStuntGroup)
 
             Text(groupHelpText)
                 .font(.caption)
@@ -771,7 +778,7 @@ struct EmptyInspectorView: View {
 struct AthleteRolePicker: View {
     let selectedRole: AthleteRole
     var compactLayout: Bool = false
-    var isPro: Bool = true
+    var isPro: Bool
     var onUpgrade: () -> Void = {}
     var onSelect: (AthleteRole) -> Void
 
@@ -878,7 +885,7 @@ struct TransitionInspectorSectionView: View {
     let startFormationName: String
     let endFormationName: String
     var compactLayout: Bool = false
-    var isPro: Bool = true
+    var isPro: Bool
     var onSetTransitionCounts: (Int) -> Void = { _ in }
     var onUpdateMoveDelay: (CGFloat) -> Void = { _ in }
     var onClearPath: () -> Void = {}
@@ -1184,7 +1191,7 @@ struct SidebarInspectorView: View {
     var player: TransitionPlayer?
     var startFormationID: UUID?
     var endFormationID: UUID?
-    var isPro: Bool = true
+    var isPro: Bool
     var onUpgrade: () -> Void = {}
     var onRefreshTransition: () -> Void = {}
     var onDrawPath: (() -> Void)?
@@ -1286,9 +1293,9 @@ struct SidebarInspectorView: View {
                             endFormationName: endFormationName
                         )
                         Button {
-                            showingFootstepPlan = true
+                            if isPro { showingFootstepPlan = true } else { onUpgrade() }
                         } label: {
-                            Label("Plan Footsteps", systemImage: "figure.walk")
+                            Label(isPro ? "Plan Footsteps" : "Plan Footsteps (Pro)", systemImage: isPro ? "figure.walk" : "lock.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -1501,7 +1508,7 @@ struct SelectedAthleteSidebarView: View {
     @ObservedObject var player: TransitionPlayer
     var startFormationID: UUID?
     var endFormationID: UUID?
-    var isPro: Bool = true
+    var isPro: Bool
     var onUpgrade: () -> Void = {}
     var onRefreshTransition: () -> Void = {}
 

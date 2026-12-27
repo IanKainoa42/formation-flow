@@ -1288,8 +1288,7 @@ enum RoutineMetrics {
     }
 
     private static var fileURL: URL {
-        let paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-        return paths[0].appendingPathComponent("\(storageKey).json")
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("\(storageKey).json")
     }
 
     private static func load() -> Snapshot {
@@ -1403,6 +1402,7 @@ final class RoutineStore: ObservableObject {
     @Published var workspace: RoutineWorkspace {
         didSet {
             guard !isLoading else { return }
+            if !isRestoring, undoBase == nil { undoBase = oldValue }
             debouncedSave()
         }
     }
@@ -1427,42 +1427,83 @@ final class RoutineStore: ObservableObject {
     private let legacyWorkspaceStorageKey = "workspace.v1"
     private var isLoading = false
     private var pendingSave: DispatchWorkItem?
+    /// True once when an unreadable save file was set aside, so the UI can say so.
+    @Published var didSetAsideUnreadableFile = false
+    /// The save file exists but couldn't be read (e.g. device still locked).
+    /// Nothing is written until a later `load()` succeeds, so it can't be clobbered.
+    private(set) var isSavingSuspended = false
+
+    // Undo: whole-workspace snapshots captured from `workspace.didSet`, so every
+    // edit is covered without instrumenting call sites. A step closes when the
+    // store saves; a gesture holds its step open until it ends.
+    private var undoStack: [RoutineWorkspace] = []
+    private var undoBase: RoutineWorkspace?
+    private var isRestoring = false
+    private var isUndoGestureActive = false
+    private static let maxUndoSteps = 50
+
+    /// Transitions dropped because their formations stopped being neighbours.
+    /// Kept for the session so moving a formation back restores its paths.
+    private var retiredTransitionSpecs: [TransitionEdge: TransitionSpec] = [:]
+
     private var rosterLookup: [UUID: RosterAthlete] = [:]
     private var formationIndexLookup: [UUID: Int] = [:]
     private var transitionSpecIndexLookup: [TransitionEdge: Int] = [:]
 
-    init() {
+    private let directory: URL
+
+    /// `directory` is only overridden by tests, so they never touch real routines.
+    init(directory: URL? = nil) {
+        self.directory = directory
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         self.workspace = RoutineWorkspace.initial()
         load()
         rebuildTransitionSpecLookup()
     }
 
     private var fileURL: URL {
-        let paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-        return paths[0].appendingPathComponent("\(storageKey).json")
+        return directory.appendingPathComponent("\(storageKey).json")
     }
 
     private var workspaceFileURL: URL {
-        let paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-        return paths[0].appendingPathComponent("\(workspaceStorageKey).json")
+        return directory.appendingPathComponent("\(workspaceStorageKey).json")
     }
 
     private var legacyWorkspaceFileURL: URL {
-        let paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-        return paths[0].appendingPathComponent("\(legacyWorkspaceStorageKey).json")
+        return directory.appendingPathComponent("\(legacyWorkspaceStorageKey).json")
     }
 
     func load() {
         isLoading = true
         defer { isLoading = false }
 
+        isSavingSuspended = false
+
         // Current workspace — already on the current court, load as-is.
-        if let data = try? Data(contentsOf: workspaceFileURL),
-           let decoded = try? JSONDecoder().decode(RoutineWorkspace.self, from: data) {
-            workspace = decoded
-            reconcileRoutineShape()
-            rebuildTransitionSpecLookup()
-            return
+        if FileManager.default.fileExists(atPath: workspaceFileURL.path) {
+            guard let data = try? Data(contentsOf: workspaceFileURL) else {
+                Self.logger.error("Workspace file exists but could not be read; saving suspended")
+                isSavingSuspended = true
+                return
+            }
+            if let decoded = try? JSONDecoder().decode(RoutineWorkspace.self, from: data),
+               !decoded.routines.isEmpty {
+                workspace = decoded
+                reconcileRoutineShape()
+                rebuildTransitionSpecLookup()
+                return
+            }
+            // Damaged file: keep a copy before anything below saves over it.
+            let backupURL = workspaceFileURL.deletingLastPathComponent()
+                .appendingPathComponent("\(workspaceStorageKey).unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            do {
+                try data.write(to: backupURL, options: [.atomic, .completeFileProtection])
+                didSetAsideUnreadableFile = true
+            } catch {
+                Self.logger.error("Could not back up unreadable workspace: \(error.localizedDescription, privacy: .private)")
+                isSavingSuspended = true
+                return
+            }
         }
 
         // Pre-resize workspace (1.0.8 and earlier). Positions are in 72x56 court feet and
@@ -1511,6 +1552,7 @@ final class RoutineStore: ObservableObject {
 
     @discardableResult
     func save() -> Bool {
+        guard !isSavingSuspended else { return false }
         guard let data = try? JSONEncoder().encode(workspace) else { return false }
         do {
             try data.write(to: workspaceFileURL, options: [.atomic, .completeFileProtection])
@@ -1524,7 +1566,9 @@ final class RoutineStore: ObservableObject {
     private func debouncedSave() {
         pendingSave?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            self?.save()
+            guard let self else { return }
+            self.save()
+            if !self.isUndoGestureActive { self.closeUndoStep() }
         }
         pendingSave = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
@@ -1534,12 +1578,67 @@ final class RoutineStore: ObservableObject {
         pendingSave?.cancel()
         pendingSave = nil
         save()
+        isUndoGestureActive = false
+        closeUndoStep()
     }
 
+    /// Empties the current routine in place (same routine, same name).
     func resetRoutine() {
-        routine = Routine.initial()
+        closeUndoStep()
+        var fresh = Routine.initial()
+        fresh.id = routine.id
+        fresh.name = routine.name
+        routine = fresh
         reconcileRoutineShape()
         saveNow()
+    }
+
+    // MARK: - Undo
+
+    var canUndo: Bool {
+        if !undoStack.isEmpty { return true }
+        guard let undoBase else { return false }
+        return undoBase.routines != workspace.routines
+    }
+
+    /// Call when a drag/pinch/twist starts so pausing mid-gesture doesn't split it.
+    /// `saveNow()` at the end of the gesture closes the step.
+    func beginUndoGesture() {
+        guard !isUndoGestureActive else { return }
+        closeUndoStep()
+        isUndoGestureActive = true
+    }
+
+    private func closeUndoStep() {
+        guard let base = undoBase else { return }
+        undoBase = nil
+        guard base.routines != workspace.routines else { return }
+        undoStack.append(base)
+        if undoStack.count > Self.maxUndoSteps { undoStack.removeFirst() }
+    }
+
+    /// Restores the previous step. Returns the formations it changed, most relevant
+    /// first, so the UI can show the result; nil when there was nothing to undo.
+    @discardableResult
+    func undo() -> [UUID]? {
+        isUndoGestureActive = false
+        closeUndoStep()
+        guard let previous = undoStack.popLast() else { return nil }
+        let current = workspace.routines.first { $0.id == previous.activeRoutineID }
+
+        isRestoring = true
+        workspace = previous
+        reconcileRoutineShape()
+        isRestoring = false
+        saveNow()
+
+        let oldFormations = (current?.formations ?? []).reduce(into: [UUID: Formation]()) { $0[$1.id] = $1 }
+        let changedFormations = routine.formations.filter { oldFormations[$0.id] != $0 }.map(\.id)
+        let oldSpecs = Set(current?.transitionSpecs ?? [])
+        let changedEnds = routine.transitionSpecs
+            .filter { !oldSpecs.contains($0) }
+            .flatMap { [$0.fromFormationID, $0.toFormationID] }
+        return changedFormations.isEmpty ? changedEnds : changedFormations
     }
 
     // MARK: - Routine Management
@@ -1755,8 +1854,10 @@ final class RoutineStore: ObservableObject {
                 }
         )
 
+        let outgoing = outgoingTransitionSpec(at: insertionIndex - 1)
         routine.formations.insert(newFormation, at: insertionIndex)
         reconcileTransitionSpecs()
+        adoptTransition(outgoing, from: newFormation.id)
         return newFormation.id
     }
 
@@ -1771,9 +1872,27 @@ final class RoutineStore: ObservableObject {
             notes: source.notes,
             placements: source.placements
         )
+        let outgoing = outgoingTransitionSpec(at: index)
         routine.formations.insert(duplicated, at: index + 1)
         reconcileTransitionSpecs()
+        adoptTransition(outgoing, from: duplicated.id)
         return duplicated.id
+    }
+
+    private func outgoingTransitionSpec(at index: Int) -> TransitionSpec? {
+        guard index >= 0, index + 1 < routine.formations.count else { return nil }
+        return transitionSpec(for: routine.formations[index].id, to: routine.formations[index + 1].id)
+    }
+
+    /// A formation inserted between A and B starts in A's spots, so the A→B
+    /// choreography still fits as new→B. Without this it would be lost.
+    private func adoptTransition(_ source: TransitionSpec?, from newFormationID: UUID) {
+        guard let source else { return }
+        mutateTransitionSpec(from: newFormationID, to: source.toFormationID) { spec in
+            spec.duration = source.duration
+            spec.athleteTransitions = source.athleteTransitions
+            spec.stuntGroups = source.stuntGroups
+        }
     }
 
     func deleteFormation(id: UUID) {
@@ -1814,11 +1933,13 @@ final class RoutineStore: ObservableObject {
         routine.roster.append(newAthlete)
 
         for formationIndex in routine.formations.indices {
+            // The default grid clamps at the court edge, so find a free spot nearby.
+            let position = RosterImport.spawnPosition(
+                near: FormationTemplates.defaultSpawnPosition(for: athleteIndex),
+                occupied: routine.formations[formationIndex].placements.map(\.position)
+            )
             routine.formations[formationIndex].placements.append(
-                FormationPlacement(
-                    athleteID: newAthlete.id,
-                    position: FormationTemplates.defaultSpawnPosition(for: athleteIndex)
-                )
+                FormationPlacement(athleteID: newAthlete.id, position: position)
             )
         }
 
@@ -2096,7 +2217,9 @@ final class RoutineStore: ObservableObject {
         routine.transitionSpecs = routine.formations.indices.dropLast().map { index in
             let fromFormation = routine.formations[index]
             let toFormation = routine.formations[index + 1]
-            var spec = existing[TransitionEdge(fromID: fromFormation.id, toID: toFormation.id)]
+            let edge = TransitionEdge(fromID: fromFormation.id, toID: toFormation.id)
+            var spec = existing[edge]
+                ?? retiredTransitionSpecs[edge]
                 ?? TransitionSpec(
                     fromFormationID: fromFormation.id,
                     toFormationID: toFormation.id,
@@ -2108,6 +2231,10 @@ final class RoutineStore: ObservableObject {
             spec.toFormationID = toFormation.id
             spec.synchronize(athleteIDs: fromFormation.placements.map(\.athleteID))
             return spec
+        }
+        retiredTransitionSpecs.merge(existing) { _, latest in latest }
+        for spec in routine.transitionSpecs {
+            retiredTransitionSpecs[TransitionEdge(fromID: spec.fromFormationID, toID: spec.toFormationID)] = nil
         }
         rebuildTransitionSpecLookup()
     }

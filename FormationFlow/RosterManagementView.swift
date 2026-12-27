@@ -13,6 +13,10 @@ struct RosterManagementView: View {
     @State private var copiedEntries: [RosterImportEntry] = []
     @State private var errorMessage: String?
 
+    private var canAddAthlete: Bool {
+        entitlementManager.isPro || store.routine.roster.count < FreeTierLimits.maxAthletes
+    }
+
     private var otherRoutines: [Routine] {
         store.workspace.routines.filter { $0.id != store.routine.id && !$0.roster.isEmpty }
     }
@@ -42,11 +46,16 @@ struct RosterManagementView: View {
                                   systemImage: "person.2.badge.plus")
                         }
                     }
-                    Button(action: onAddAthlete) {
-                        Label("Add One Athlete", systemImage: "plus")
+                    Button {
+                        if canAddAthlete { onAddAthlete() } else { showingUpgrade = true }
+                    } label: {
+                        Label(canAddAthlete ? "Add One Athlete" : "Add One Athlete (Pro)",
+                              systemImage: canAddAthlete ? "plus" : "lock.fill")
                     }
                 } footer: {
-                    Text("Athletes are shared across every formation in this routine.")
+                    Text(entitlementManager.isPro
+                         ? "Athletes are shared across every formation in this routine."
+                         : "Athletes are shared across every formation in this routine. Free includes up to \(FreeTierLimits.maxAthletes) athletes.")
                 }
 
                 Section("Athletes (\(store.routine.roster.count))") {

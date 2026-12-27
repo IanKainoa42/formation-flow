@@ -54,6 +54,10 @@ extension FloorGridView {
     }
 
     func addAthlete() {
+        guard canAddAthlete else {
+            showingUpgradeSheet = true
+            return
+        }
         let newID = store.addAthlete()
         selectedAthleteIDs = [newID]
 
@@ -114,13 +118,20 @@ extension FloorGridView {
 
         swapSourceAthleteID = selectedAthleteID
         isSwapMode = true
-        swapFormationTarget = .start
+        setSwapTarget(defaultSwapTarget)
+    }
 
-        // Reset playback to show the start formation clearly
-        if let player {
-            player.pause()
-            player.seek(to: 0)
-        }
+    /// Swap in the formation being edited, not whichever one starts the transition.
+    var defaultSwapTarget: SwapFormationTarget {
+        currentFormationEndpoint == .end ? .end : .start
+    }
+
+    /// Keeps the floor showing the same formation the swap will change.
+    func setSwapTarget(_ target: SwapFormationTarget) {
+        swapFormationTarget = target
+        player?.pause()
+        player?.seek(to: target == .start ? 0 : 1)
+        if hasTransition { focusedEndpoint = target == .start ? .start : .end }
     }
 
     func endSwapMode() {
@@ -157,13 +168,6 @@ extension FloorGridView {
     }
 
     func mirrorFormation() {
-        guard let formation = formation else { return }
-        undoStack.append(
-            FormationMoveUndoSnapshot(
-                formationID: formationID,
-                positions: Dictionary(uniqueKeysWithValues: formation.placements.map { ($0.athleteID, $0.position) })
-            )
-        )
         store.mutateFormation(id: formationID) { form in
             for i in form.placements.indices {
                 let x = form.placements[i].position.x
@@ -177,58 +181,17 @@ extension FloorGridView {
     }
 
     func undoLastMove() {
-        guard let snapshot = undoStack.popLast() else { return }
-        store.mutateFormation(id: snapshot.formationID) { formation in
-            for (athleteID, position) in snapshot.positions {
-                if let placementIndex = formation.placementIndex(for: athleteID) {
-                    formation.placements[placementIndex].position = position
-                }
-            }
-        }
-        if let endpoint = endpoint(for: snapshot.formationID) {
-            focusedEndpoint = endpoint
-        }
-        selectedAthleteIDs = Set(snapshot.positions.keys)
+        recentPathEditSnapshot = nil
+        clearTransitionDragState()
+        if let onUndo { onUndo() } else { store.undo() }
         refreshTransitionFromStore()
     }
 
     func undoRecentPathEdit() {
         guard let snapshot = recentPathEditSnapshot else { return }
-        clearTransitionDragState()
-
-        store.mutateFormation(id: snapshot.startFormationID) { formation in
-            for (athleteID, position) in snapshot.startPositions {
-                if let placementIndex = formation.placementIndex(for: athleteID) {
-                    formation.placements[placementIndex].position = position
-                }
-            }
-        }
-        store.mutateFormation(id: snapshot.endFormationID) { formation in
-            for (athleteID, position) in snapshot.endPositions {
-                if let placementIndex = formation.placementIndex(for: athleteID) {
-                    formation.placements[placementIndex].position = position
-                }
-            }
-        }
-        store.mutateTransitionSpec(from: snapshot.startFormationID, to: snapshot.endFormationID) { spec in
-            for athleteID in snapshot.affectedAthleteIDs {
-                guard let transition = snapshot.transitions[athleteID] else { continue }
-                if let index = spec.athleteTransitions.firstIndex(where: { $0.athleteID == athleteID }) {
-                    spec.athleteTransitions[index] = transition
-                } else {
-                    spec.athleteTransitions.append(transition)
-                }
-            }
-        }
-
-        selectedAthleteIDs = snapshot.selectedAthleteIDs
-        recentPathEditSnapshot = nil
         isExplicitPathDrawMode = false
-        if let endpoint = endpoint(for: formationID) {
-            focusedEndpoint = endpoint
-        }
-        refreshTransitionFromStore()
-        store.saveNow()
+        undoLastMove()
+        selectedAthleteIDs = snapshot.selectedAthleteIDs
     }
 
     func straightenRecentPathEdit() {
@@ -259,6 +222,10 @@ extension FloorGridView {
     }
 
     func shareTransitionPreview() {
+        guard entitlementManager.isPro else {
+            showingUpgradeSheet = true
+            return
+        }
         guard let payload = makeSharePayload() else {
             shareResultMessage = "Couldn’t prepare the transition preview."
             showingShareResult = true
