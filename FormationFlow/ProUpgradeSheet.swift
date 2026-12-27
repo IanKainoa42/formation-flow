@@ -292,7 +292,7 @@ struct CoachingApp: Identifiable {
                     iconAsset: "CoachingAppStuntScope", price: ""),
         CoachingApp(id: "6777192892", name: "HitRate: Skill Tracker",
                     tagline: "Count every hit, bobble and fall. Hit % per skill, per group, over the season. Apple Watch included.",
-                    iconAsset: "CoachingAppHitRate", price: "$2.99"),
+                    iconAsset: "CoachingAppHitRate", price: "Free"),
         CoachingApp(id: "6760259826", name: "CoachCard",
                     tagline: "Silent coaching whiteboard for iPad. Flash scores and cues across a loud gym.",
                     iconAsset: "CoachingAppCoachCard", price: "$4.99"),
