@@ -180,7 +180,11 @@ struct RoutinePlaybackView: View {
                     playbackSpeedPicker
                 }
 
-                Button(action: player.reset) {
+                Button {
+                    // seek reloads the first transition; reset() alone keeps the last one.
+                    player.pause()
+                    player.seek(to: 0)
+                } label: {
                     Label("Reset to Start", systemImage: "backward.end.fill")
                 }
 

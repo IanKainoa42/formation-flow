@@ -20,6 +20,31 @@ struct ProUpgradeSheet: View {
         case error(String)
     }
 
+    private var featureList: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "star.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(Color.coral)
+
+            Text("Unlock FormationFlow Pro")
+                .font(.title2.bold())
+
+            VStack(alignment: .leading, spacing: 8) {
+                featureRow("Unlimited formations & athletes")
+                featureRow("Athlete roles & colors")
+                featureRow("Timing controls")
+                featureRow("Advanced path waypoints")
+                featureRow("Sketch paths by drawing")
+                featureRow("Stunt groups & footstep plans")
+                featureRow("Multiple routines")
+                featureRow("PDF playbook & preview sharing")
+                featureRow("Paste & reuse team rosters")
+            }
+            .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     var body: some View {
         VStack(spacing: 24) {
             HStack {
@@ -36,28 +61,11 @@ struct ProUpgradeSheet: View {
                 .help("Close")
             }
 
-            Spacer()
-
-            Image(systemName: "star.circle.fill")
-                .font(.system(size: 64))
-                .foregroundStyle(Color.coral)
-
-            Text("Unlock FormationFlow Pro")
-                .font(.title2.bold())
-
-            VStack(alignment: .leading, spacing: 12) {
-                featureRow("Unlimited formations")
-                featureRow("Athlete roles & colors")
-                featureRow("Timing controls")
-                featureRow("Advanced path waypoints")
-                featureRow("Sketch paths by drawing")
-                featureRow("Multiple routines")
-                featureRow("PDF playbook export")
-                featureRow("Paste & reuse team rosters")
+            ViewThatFits(in: .vertical) {
+                featureList
+                ScrollView { featureList }
             }
-            .padding(.horizontal, 32)
-
-            Spacer()
+            .frame(maxHeight: .infinity)
 
             if case .pending = purchaseState {
                 Label("Waiting for approval", systemImage: "clock")

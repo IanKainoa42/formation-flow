@@ -223,10 +223,11 @@ extension FloorGridView {
                         within: endpointMarkers,
                         hitRadiusSquared: hitRadiusSquared
                     ) {
+                        guard dragDistanceSquared >= dragActivationDistanceSquared else { return }
                         selectedAthleteIDs = selectionForAthlete(hitMarker.athleteID)
                         focusedEndpoint = hitMarker.endpoint
                         endpointDragStartPosition = hitMarker.position
-                        guard dragDistanceSquared >= dragActivationDistanceSquared else { return }
+                        store.beginUndoGesture()
                         isDraggingEndpoint = true
                         handleEndpointDragContinued(value, cellSize: cellSize, offset: offset)
                         return
@@ -332,7 +333,6 @@ extension FloorGridView {
                 }
 
                 if isDraggingAthletes, !dragStartPositions.isEmpty {
-                    appendUndoSnapshot(positions: dragStartPositions)
                     refreshTransitionFromStore()
                     // A real move happened (drag cleared the activation threshold) —
                     // keep the moved selection intact. Falling through to tap-handling
@@ -490,13 +490,15 @@ extension FloorGridView {
                     }
                 }
 
-                if endpointMarkerHit(at: tapPoint, within: endpointMarkers, hitRadiusSquared: hitRadiusSquared) != nil
-                    || endpointMarkerHit(
+                if let marker = endpointMarkerHit(at: tapPoint, within: endpointMarkers, hitRadiusSquared: hitRadiusSquared)
+                    ?? endpointMarkerHit(
                         at: startScaledPoint,
                         within: endpointMarkers,
                         hitRadiusSquared: hitRadiusSquared
-                    ) != nil
+                    )
                 {
+                    selectedAthleteIDs = selectionForAthlete(marker.athleteID)
+                    focusedEndpoint = marker.endpoint
                     return
                 }
 
@@ -583,21 +585,12 @@ extension FloorGridView {
 
     func beginAthleteDragFeedback() {
         guard !isDraggingAthletes else { return }
+        store.beginUndoGesture()
         isDraggingAthletes = true
         lastAppliedFormationDragPositions = dragStartPositions
         draggingAthleteIDs = selectedAthleteIDs
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred(intensity: 0.7)
-    }
-
-    func appendUndoSnapshot(positions: [UUID: CGPoint]) {
-        guard !positions.isEmpty else { return }
-        undoStack.append(
-            FormationMoveUndoSnapshot(
-                formationID: displayedEditableFormationID,
-                positions: positions
-            )
-        )
     }
 
     func clampedCanvasPanOffset(
@@ -962,6 +955,7 @@ extension FloorGridView {
                 return
             }
             lastAppliedSpacingPositions = spacingStartPositions
+            store.beginUndoGesture()
 
             // Once the pinch clearly wins, abandon any not-yet-snapped twist.
             rotationStartPositions = [:]
@@ -978,7 +972,6 @@ extension FloorGridView {
         let hadLiveMutation = lastAppliedSpacingPositions != spacingStartPositions
         spacingDidChange = applySpacingMagnification(magnification)
         if spacingDidChange {
-            appendUndoSnapshot(positions: spacingStartPositions)
             UISelectionFeedbackGenerator().selectionChanged()
         }
         if hadLiveMutation || lastAppliedSpacingPositions != spacingStartPositions {
@@ -1211,11 +1204,6 @@ extension FloorGridView {
     /// start or end position. The sketch is anchored at that endpoint so the
     /// finger naturally traces the route to the opposite endpoint.
     func beginLongPressSketch(at location: CGPoint, cellSize: CGFloat, offset: CGPoint) {
-        guard entitlementManager.isPro else {
-            showingUpgradeSheet = true
-            cancelLongPressCountdown()
-            return
-        }
         guard !isExplicitPathDrawMode,
               !isSketchingPath,
               !isDraggingAthletes,
@@ -1229,7 +1217,16 @@ extension FloorGridView {
             x: (location.x - offset.x) / cellSize,
             y: (location.y - offset.y) / cellSize
         )
-        if let hit = athleteEndpointHit(at: scaledPoint, cellSize: cellSize) {
+        let endpointHit = athleteEndpointHit(at: scaledPoint, cellSize: cellSize)
+        let bootstrapHit = endpointHit == nil ? bootstrapAthleteHit(at: scaledPoint, cellSize: cellSize) : nil
+        guard endpointHit != nil || bootstrapHit != nil else { return }
+        guard entitlementManager.isPro else {
+            showingUpgradeSheet = true
+            cancelLongPressCountdown()
+            return
+        }
+
+        if let hit = endpointHit {
             // Preserve an existing multi-selection when the long-press lands on
             // one of the selected athletes — that athlete becomes the anchor
             // and the drawn shape will be applied to the whole group on commit.
@@ -1252,7 +1249,7 @@ extension FloorGridView {
             return
         }
 
-        if let bootstrap = bootstrapAthleteHit(at: scaledPoint, cellSize: cellSize) {
+        if let bootstrap = bootstrapHit {
             if selectedAthleteIDs != [bootstrap.athleteID] {
                 selectedAthleteIDs = selectionForAthlete(bootstrap.athleteID)
             }

@@ -21,6 +21,7 @@ struct FloorGridView: View {
     var onRenameFormation: (() -> Void)?
     var onDeleteFormation: (() -> Void)?
     var onResetRoutine: (() -> Void)?
+    var onUndo: (() -> Void)?
     var onPlayRoutine: (() -> Void)?
     var onEnterFullScreen: (() -> Void)?
     var onBack: (() -> Void)?
@@ -61,7 +62,6 @@ struct FloorGridView: View {
     @State var lastAppliedFormationDragPositions: [UUID: CGPoint] = [:]
     @State var lastAppliedEndpointDragPosition: CGPoint?
     @State var draggingAthleteIDs: Set<UUID> = []
-    @State var undoStack: [FormationMoveUndoSnapshot] = []
     @State var rotationStartPositions: [UUID: CGPoint] = [:]
     @State var lastRotationDetent: Int = 0
     @State var rotationDidApplyChange = false
@@ -75,6 +75,9 @@ struct FloorGridView: View {
     @State var swapSourceAthleteID: UUID?
     @State var swapFormationTarget: SwapFormationTarget = .start
     @State var hasMadeFirstSelection = false
+    /// Selecting an athlete swaps the phone controls, which resizes the floor. Held
+    /// while a touch is active so the floor doesn't move under a dragging finger.
+    @State var settledHasSelection = false
     @State var activeAlignmentGuides: [AlignmentGuideRenderItem] = []
     @State var activeMirrorGuides: [FormationMirrorGuideRenderItem] = []
     @State var rosterDeleteIDs: [UUID] = []
@@ -136,6 +139,8 @@ struct FloorGridView: View {
     @State var shareResultMessage = ""
     @State var showingShareResult = false
     @State var recentPathEditSnapshot: PathEditUndoSnapshot?
+    /// The routine as that path edit left it; any later change retires the bar.
+    @State var recentPathEditRoutine: Routine?
 
     var pathCollisionIDs: Set<UUID> {
         _ = playerTick
@@ -194,7 +199,15 @@ struct FloorGridView: View {
 
     var phonePortraitHasSelection: Bool {
         isPhoneLayout && !isPhoneLandscape
-            && (selectedRosterAthlete != nil || selectedAthleteIDs.count > 1)
+            && (isCanvasInteractionActive ? settledHasSelection : hasSelection)
+    }
+
+    var hasSelection: Bool {
+        selectedRosterAthlete != nil || selectedAthleteIDs.count > 1
+    }
+
+    var canAddAthlete: Bool {
+        entitlementManager.isPro || store.routine.roster.count < FreeTierLimits.maxAthletes
     }
 
     var canAddFormation: Bool {
@@ -740,7 +753,7 @@ struct FloorGridView: View {
         .sheet(isPresented: $showingPathSettingsSheet) {
             pathSettingsSheet
         }
-        .sheet(isPresented: $showingUpgradeSheet) {
+        .sheet(isPresented: upgradeSheetBinding(insideSheet: false)) {
             // Sheets present in a detached environment — ProUpgradeSheet reads
             // @EnvironmentObject entitlementManager, so it must be re-injected or
             // it traps on present (crashed when the Pro length lock was tapped).
@@ -821,16 +834,36 @@ struct FloorGridView: View {
             lastAppliedFormationDragPositions = [:]
             lastAppliedEndpointDragPosition = nil
             clearTransitionDragState()
+            recentPathEditSnapshot = nil
             selectedAthleteIDs = []
         }
         .onChange(of: endFormationID) { _, _ in
             focusedEndpoint = currentFormationEndpoint
         }
+        .task(id: recentPathEditSnapshot?.id) {
+            guard recentPathEditSnapshot != nil else { return }
+            recentPathEditRoutine = store.routine
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            withAnimation { recentPathEditSnapshot = nil }
+        }
+        .onChange(of: store.routine) { _, routine in
+            if recentPathEditSnapshot != nil, let recentPathEditRoutine, routine != recentPathEditRoutine {
+                recentPathEditSnapshot = nil
+            }
+        }
+        .onChange(of: recentPathEditSnapshot) { _, snapshot in
+            if snapshot == nil { recentPathEditRoutine = nil }
+        }
         .onChange(of: startFormationID) { _, _ in
             focusedEndpoint = currentFormationEndpoint
         }
         .onChange(of: isSwapMode) { _, newValue in
-            if newValue, swapSourceAthleteID == nil {
+            if !newValue {
+                swapSourceAthleteID = nil
+                // Swapping in the neighbouring formation: come back to the edited one.
+                if hasTransition, swapFormationTarget != defaultSwapTarget { setSwapTarget(defaultSwapTarget) }
+            } else if swapSourceAthleteID == nil {
                 // Swap was toggled externally (e.g. from FormationHomeView transport)
                 // Run the same logic as toggleSwapMode
                 guard let selectedAthleteID else {
@@ -838,16 +871,16 @@ struct FloorGridView: View {
                     return
                 }
                 swapSourceAthleteID = selectedAthleteID
-                swapFormationTarget = .start
-                if let player {
-                    player.pause()
-                    player.seek(to: 0)
-                }
+                setSwapTarget(defaultSwapTarget)
             }
         }
         .onChange(of: store.routine.roster) { _, newRoster in
             pruneRosterDependentState(validAthleteIDs: Set(newRoster.map(\.id)))
             refreshTransitionFromStore()
+        }
+        .onChange(of: isCanvasInteractionActive ? settledHasSelection : hasSelection, initial: true) { _, value in
+            settledHasSelection = value
+            if value { hasMadeFirstSelection = true }
         }
         .onChange(of: selectedAthleteIDs) { _, newSelection in
             pendingWaypointDeletionID = nil
@@ -862,9 +895,6 @@ struct FloorGridView: View {
                selectedAthleteIDs != group.athleteIDSet {
                 selectedAthleteIDs = group.athleteIDSet
                 return
-            }
-            if !newSelection.isEmpty {
-                hasMadeFirstSelection = true
             }
             if newSelection.isEmpty {
                 // Only call endSwapMode if still active — avoids redundant
@@ -890,9 +920,9 @@ struct FloorGridView: View {
                     Button(action: undoLastMove) {
                         Image(systemName: "arrow.uturn.backward")
                     }
-                    .disabled(undoStack.isEmpty)
-                    .accessibilityLabel("Undo Move")
-                    .help(undoStack.isEmpty ? "Nothing to undo" : "Undo the last move")
+                    .disabled(!store.canUndo)
+                    .accessibilityLabel("Undo")
+                    .help(store.canUndo ? "Undo the last change" : "Nothing to undo")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     phoneToolbarMenu
@@ -978,9 +1008,9 @@ struct FloorGridView: View {
             }
             .buttonStyle(.plain)
             .contentShape(Capsule(style: .continuous))
-            .disabled(undoStack.isEmpty)
-            .accessibilityLabel("Undo Move")
-            .help(undoStack.isEmpty ? "Nothing to undo" : "Undo the last move")
+            .disabled(!store.canUndo)
+            .accessibilityLabel("Undo")
+            .help(store.canUndo ? "Undo the last change" : "Nothing to undo")
 
             Menu {
                 editorMoreMenuContent
@@ -1087,7 +1117,8 @@ struct FloorGridView: View {
     var secondaryEditorMenuContent: some View {
         if canShareTransition {
             Button(action: shareTransitionPreview) {
-                Label("Share Preview", systemImage: "square.and.arrow.up")
+                Label(entitlementManager.isPro ? "Share Preview" : "Share Preview (Pro)",
+                      systemImage: entitlementManager.isPro ? "square.and.arrow.up" : "lock.fill")
             }
         }
 
@@ -1162,7 +1193,7 @@ struct FloorGridView: View {
         }
 
         Button(role: .destructive, action: { onResetRoutine?() }) {
-            Label("Reset Routine", systemImage: "arrow.counterclockwise")
+            Label("Clear Routine", systemImage: "eraser")
         }
     }
 
@@ -1342,8 +1373,8 @@ struct FloorGridView: View {
                         Label("Undo", systemImage: "arrow.uturn.backward")
                     }
                     .buttonStyle(.bordered)
-                    .disabled(undoStack.isEmpty)
-                    .accessibilityLabel("Undo Move")
+                    .disabled(!store.canUndo)
+                    .accessibilityLabel("Undo")
                     .help("Undo the last athlete position change")
                 }
             }
@@ -1397,10 +1428,10 @@ struct FloorGridView: View {
             }
 
             Button(action: undoLastMove) {
-                Label("Undo Move", systemImage: "arrow.uturn.backward")
+                Label("Undo", systemImage: "arrow.uturn.backward")
             }
-            .disabled(undoStack.isEmpty)
-            .help(undoStack.isEmpty ? "Nothing to undo" : "Undo the last move")
+            .disabled(!store.canUndo)
+            .help(store.canUndo ? "Undo the last change" : "Nothing to undo")
         } label: {
             compactOverflowMenuLabel
         }
@@ -1579,6 +1610,7 @@ struct FloorGridView: View {
                 hoveredPathAthleteID: hoveredPathAthleteID,
                 focusedPathHandle: focusedPathHandle,
                 draggingAthleteIDs: draggingAthleteIDs,
+                isInteracting: isCanvasInteractionActive,
                 dimUnselectedAthletes: dimUnselectedAthletes
             )
             .gesture(
@@ -1619,6 +1651,7 @@ struct FloorGridView: View {
                         let detent = rotationDetent(for: value.radians)
                         guard detent != lastRotationDetent else { return }
                         lastRotationDetent = detent
+                        store.beginUndoGesture()
                         UISelectionFeedbackGenerator().selectionChanged()
                         applyRotation(angle: CGFloat(detent) * rotationSnapIncrement)
                     }
@@ -1633,13 +1666,9 @@ struct FloorGridView: View {
                         if detent != lastRotationDetent {
                             applyRotation(angle: CGFloat(detent) * rotationSnapIncrement)
                         }
-                        // A net rotation of zero is a no-op for undo, even if the
-                        // live gesture crossed a detent and returned to its start.
-                        if detent != 0 {
-                            appendUndoSnapshot(positions: rotationStartPositions)
-                        }
                         if rotationDidApplyChange {
                             refreshTransitionFromStore()
+                            store.saveNow()
                         }
                         rotationStartPositions = [:]
                         lastRotationDetent = 0
@@ -1848,6 +1877,18 @@ struct FloorGridView: View {
         .presentationDetents(isPhoneLayout ? [.medium, .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .sheet(isPresented: upgradeSheetBinding(insideSheet: true)) {
+            ProUpgradeSheet().environmentObject(entitlementManager)
+        }
+    }
+
+    /// A view can only present one sheet at a time, so while the inspector or
+    /// transport sheet is up the paywall has to be presented from inside it.
+    func upgradeSheetBinding(insideSheet: Bool) -> Binding<Bool> {
+        Binding(
+            get: { showingUpgradeSheet && (showingInspectorSheet || showingTransportSheet) == insideSheet },
+            set: { if !$0 { showingUpgradeSheet = false } }
+        )
     }
 
     var pathSettingsSheet: some View {
@@ -1930,6 +1971,9 @@ struct FloorGridView: View {
         }
         .presentationDetents(isPhoneLayout ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
+        .sheet(isPresented: upgradeSheetBinding(insideSheet: true)) {
+            ProUpgradeSheet().environmentObject(entitlementManager)
+        }
     }
 
 
@@ -2046,8 +2090,7 @@ struct FloorGridView: View {
                 .accessibilityHint("Choose whether to swap athletes in the start or end formation")
                 .frame(maxWidth: 260)
                 .onChange(of: swapFormationTarget) { _, target in
-                    player?.pause()
-                    player?.seek(to: target == .start ? 0 : 1)
+                    setSwapTarget(target)
                 }
             }
         }
@@ -2642,30 +2685,12 @@ struct FloorGridView: View {
         affectedAthleteIDs: Set<UUID>,
         message: String
     ) -> PathEditUndoSnapshot? {
-        guard let startFormationID, let endFormationID, let player else { return nil }
-        let transitions = Dictionary(
-            uniqueKeysWithValues: affectedAthleteIDs.map {
-                ($0, player.transitionSpec.athleteTransition(for: $0))
-            }
-        )
-        let startPositions = Dictionary(
-            uniqueKeysWithValues: player.startAthletes
-                .filter { affectedAthleteIDs.contains($0.id) }
-                .map { ($0.id, $0.position) }
-        )
-        let endPositions = Dictionary(
-            uniqueKeysWithValues: player.endAthletes
-                .filter { affectedAthleteIDs.contains($0.id) }
-                .map { ($0.id, $0.position) }
-        )
+        guard let startFormationID, let endFormationID else { return nil }
         return PathEditUndoSnapshot(
             startFormationID: startFormationID,
             endFormationID: endFormationID,
             affectedAthleteIDs: affectedAthleteIDs,
             selectedAthleteIDs: selectedAthleteIDs,
-            transitions: transitions,
-            startPositions: startPositions,
-            endPositions: endPositions,
             message: message
         )
     }

@@ -189,6 +189,7 @@ struct FloorCanvasView: View {
     var hoveredPathAthleteID: UUID? = nil
     var focusedPathHandle: CGPoint? = nil
     var draggingAthleteIDs: Set<UUID> = []
+    var isInteracting = false
     /// When true, non-selected athletes render faintly (path-focus mode) so the
     /// selected athlete and its route are the only things that read as active.
     var dimUnselectedAthletes: Bool = false
@@ -322,8 +323,15 @@ struct FloorCanvasView: View {
                 }
             }
         }
-        .id(timelineID)
+        // Recreating the timeline makes a new tick rate take effect, but doing it
+        // under a finger cancels the drag. Hold the identity until the touch ends.
+        .id(isInteracting ? settledTimelineID : timelineID)
+        .onChange(of: isInteracting ? settledTimelineID : timelineID, initial: true) { _, id in
+            settledTimelineID = id
+        }
     }
+
+    @State private var settledTimelineID = 0
 
     @Environment(\.accessibilityEnabled) private var accessibilityEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
