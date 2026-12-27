@@ -75,6 +75,9 @@ struct FloorGridView: View {
     @State var swapSourceAthleteID: UUID?
     @State var swapFormationTarget: SwapFormationTarget = .start
     @State var hasMadeFirstSelection = false
+    /// Selecting an athlete swaps the phone controls, which resizes the floor. Held
+    /// while a touch is active so the floor doesn't move under a dragging finger.
+    @State var settledHasSelection = false
     @State var activeAlignmentGuides: [AlignmentGuideRenderItem] = []
     @State var activeMirrorGuides: [FormationMirrorGuideRenderItem] = []
     @State var rosterDeleteIDs: [UUID] = []
@@ -196,7 +199,11 @@ struct FloorGridView: View {
 
     var phonePortraitHasSelection: Bool {
         isPhoneLayout && !isPhoneLandscape
-            && (selectedRosterAthlete != nil || selectedAthleteIDs.count > 1)
+            && (isCanvasInteractionActive ? settledHasSelection : hasSelection)
+    }
+
+    var hasSelection: Bool {
+        selectedRosterAthlete != nil || selectedAthleteIDs.count > 1
     }
 
     var canAddAthlete: Bool {
@@ -871,6 +878,10 @@ struct FloorGridView: View {
             pruneRosterDependentState(validAthleteIDs: Set(newRoster.map(\.id)))
             refreshTransitionFromStore()
         }
+        .onChange(of: isCanvasInteractionActive ? settledHasSelection : hasSelection, initial: true) { _, value in
+            settledHasSelection = value
+            if value { hasMadeFirstSelection = true }
+        }
         .onChange(of: selectedAthleteIDs) { _, newSelection in
             pendingWaypointDeletionID = nil
             if !spacingStartPositions.isEmpty, Set(spacingStartPositions.keys) != newSelection {
@@ -884,9 +895,6 @@ struct FloorGridView: View {
                selectedAthleteIDs != group.athleteIDSet {
                 selectedAthleteIDs = group.athleteIDSet
                 return
-            }
-            if !newSelection.isEmpty {
-                hasMadeFirstSelection = true
             }
             if newSelection.isEmpty {
                 // Only call endSwapMode if still active — avoids redundant

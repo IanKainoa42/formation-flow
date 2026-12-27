@@ -223,10 +223,10 @@ extension FloorGridView {
                         within: endpointMarkers,
                         hitRadiusSquared: hitRadiusSquared
                     ) {
+                        guard dragDistanceSquared >= dragActivationDistanceSquared else { return }
                         selectedAthleteIDs = selectionForAthlete(hitMarker.athleteID)
                         focusedEndpoint = hitMarker.endpoint
                         endpointDragStartPosition = hitMarker.position
-                        guard dragDistanceSquared >= dragActivationDistanceSquared else { return }
                         store.beginUndoGesture()
                         isDraggingEndpoint = true
                         handleEndpointDragContinued(value, cellSize: cellSize, offset: offset)
@@ -490,13 +490,15 @@ extension FloorGridView {
                     }
                 }
 
-                if endpointMarkerHit(at: tapPoint, within: endpointMarkers, hitRadiusSquared: hitRadiusSquared) != nil
-                    || endpointMarkerHit(
+                if let marker = endpointMarkerHit(at: tapPoint, within: endpointMarkers, hitRadiusSquared: hitRadiusSquared)
+                    ?? endpointMarkerHit(
                         at: startScaledPoint,
                         within: endpointMarkers,
                         hitRadiusSquared: hitRadiusSquared
-                    ) != nil
+                    )
                 {
+                    selectedAthleteIDs = selectionForAthlete(marker.athleteID)
+                    focusedEndpoint = marker.endpoint
                     return
                 }
 

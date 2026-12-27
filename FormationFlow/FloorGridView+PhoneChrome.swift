@@ -156,7 +156,7 @@ extension FloorGridView {
 
     var phonePortraitBottomChrome: some View {
         VStack(spacing: 8) {
-            if selectedRosterAthlete != nil || selectedAthleteIDs.count > 1 {
+            if phonePortraitHasSelection, hasSelection {
                 phoneSelectionOverlay
             }
             if let player, let startFormationName, let endFormationName {
